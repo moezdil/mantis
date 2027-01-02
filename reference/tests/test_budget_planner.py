@@ -765,6 +765,22 @@ class TestHasPlanningHistory(unittest.TestCase):
         )
         self.assertTrue(planner.has_planning_history(db, str(self.tmp)))
 
+    def test_another_repository_in_the_database_is_not_history(self):
+        from core.cost import record_spend
+        from core.database import init_db, record_run, write_findings
+
+        repo_a, repo_b = self.tmp / "a", self.tmp / "b"
+        for repo in (repo_a, repo_b):
+            (repo / ".git").mkdir(parents=True)
+        db = str(self.tmp / "shared.db")
+        init_db(db)
+        record_run(db, "run-a", "m", metadata={"target_root": str(repo_a)})
+        record_spend(db, "run-a", str(repo_a), "whole", tokens=50_000)
+        write_findings(db, str(repo_a), [{"title": "sqli in a", "description": "d", "filepath": "x.py"}],
+                       run_id="run-a", status="static_confirmed")
+        self.assertTrue(planner.has_planning_history(db, str(repo_a)))
+        self.assertFalse(planner.has_planning_history(db, str(repo_b)))
+
     def test_corrupt_db_reports_false_without_raising(self):
         """INV-6: a knowledge base that cannot be read costs the planner its
         memory, never the run its life. has_planning_history on garbage bytes

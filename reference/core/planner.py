@@ -631,7 +631,7 @@ def _plan_schemas() -> Tuple[Any, Any]:
     return CampaignPlan, CampaignProposal
 
 
-def _load_spend_summary(db_path: str) -> Dict[str, Any]:
+def _load_spend_summary(db_path: str, root: str = "") -> Dict[str, Any]:
     """Reads the campaign_spend ledger back as planning evidence. Never raises.
 
     `core.cost` writes this table and answers "what does a campaign cost"; this reads
@@ -652,15 +652,17 @@ def _load_spend_summary(db_path: str) -> Dict[str, Any]:
     try:
         conn = _connect(db_path)
         cur = conn.cursor()
+        from core.database import run_belongs_to_active_target, run_target_roots, run_targets_compatible
+
+        roots = run_target_roots(db_path) if root else {}
         # Per-target: how often walked and at what average cost. Bounded and newest
         # first, because a plan is about the recent past, not the archive.
         cur.execute(
             """
             SELECT target, COUNT(*), CAST(AVG(tokens) AS INTEGER), MAX(timestamp)
             FROM campaign_spend WHERE target IS NOT NULL
-            GROUP BY target ORDER BY MAX(id) DESC LIMIT ?
-            """,
-            (_MAX_SPEND_ROWS,),
+            GROUP BY target ORDER BY MAX(id) DESC
+            """
         )
         targets = [
             {
@@ -670,7 +672,8 @@ def _load_spend_summary(db_path: str) -> Dict[str, Any]:
                 "last_seen": str(row[3] or ""),
             }
             for row in cur.fetchall()
-        ]
+            if not os.path.isabs(str(row[0])) or run_targets_compatible(root, str(row[0]))
+        ][:_MAX_SPEND_ROWS]
         # Per-run: session outcomes, so the model can see that e.g. run N spent 4.1M
         # tokens on twelve campaigns. Yield (findings per run) is joined by the caller
         # from recall, which already carries run_id per finding.
@@ -678,9 +681,8 @@ def _load_spend_summary(db_path: str) -> Dict[str, Any]:
             """
             SELECT run_id, COUNT(*), SUM(tokens), MAX(timestamp)
             FROM campaign_spend WHERE run_id IS NOT NULL
-            GROUP BY run_id ORDER BY MAX(id) DESC LIMIT ?
-            """,
-            (_MAX_RUN_ROWS,),
+            GROUP BY run_id ORDER BY MAX(id) DESC
+            """
         )
         runs = [
             {
@@ -690,7 +692,8 @@ def _load_spend_summary(db_path: str) -> Dict[str, Any]:
                 "last_seen": str(row[3] or ""),
             }
             for row in cur.fetchall()
-        ]
+            if run_belongs_to_active_target(db_path, row[0], active_root=root, roots_map=roots)
+        ][:_MAX_RUN_ROWS]
         if not targets and not runs:
             return unavailable
         return {"available": True, "targets": targets, "runs": runs}
@@ -716,7 +719,8 @@ def assemble_planning_context(db_path: str, target: str) -> Dict[str, Any]:
       * spend    -- what those campaigns actually cost (campaign_spend ledger)
       * memory   -- findings with settled statuses and learnings (memory.recall,
                     deliberately UNSCOPED: a cross-module hypothesis is by definition
-                    composed from findings outside any single target's filter)
+                    composed from findings outside any single target's filter;
+                    only other repositories in a shared database are left out)
     """
     out: Dict[str, Any] = {
         "available": False,
@@ -728,10 +732,10 @@ def assemble_planning_context(db_path: str, target: str) -> Dict[str, Any]:
         from core.memory import load_coverage, recall
 
         out["coverage"] = load_coverage(db_path, str(target))
-        out["memory"] = recall(db_path)
+        out["memory"] = recall(db_path, active_root=str(target))
     except Exception as exc:
         logger.warning("Planning context assembly (memory) failed: %s", exc)
-    out["spend"] = _load_spend_summary(db_path)
+    out["spend"] = _load_spend_summary(db_path, str(target))
     out["available"] = bool(
         out["coverage"].get("available")
         or out["spend"].get("available")
