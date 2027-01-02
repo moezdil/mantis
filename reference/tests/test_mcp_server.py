@@ -961,6 +961,39 @@ class TestScanStatusLabels(unittest.TestCase):
         self.assertEqual(status.get("status"), "done", status)
 
 
+class TestSigterm(unittest.TestCase):
+    def test_sigterm_stops_the_running_scans(self):
+        import signal
+        import subprocess
+
+        code = (
+            "import subprocess, sys, time\n"
+            "import scripts.mcp_server as m\n"
+            "class Server:\n"
+            "    def run(self):\n"
+            "        p = subprocess.Popen(['sleep', '60'], start_new_session=True)\n"
+            "        m._ACTIVE_SCAN_PROCS.add(p)\n"
+            "        print(p.pid, flush=True)\n"
+            "        time.sleep(60)\n"
+            "m.build_server = lambda state: Server()\n"
+            "m.main(['--repo', sys.argv[1]])\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = str(Path(mcp_server.__file__).resolve().parent.parent)
+            proc = subprocess.Popen([sys.executable, "-c", code, str(make_repo(tmp))], cwd=root,
+                                    env={**os.environ, "PYTHONPATH": root}, stdout=subprocess.PIPE, text=True)
+            pid = int(proc.stdout.readline())
+            try:
+                proc.send_signal(signal.SIGTERM)
+                self.assertEqual(proc.wait(timeout=20), -signal.SIGTERM)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+            finally:
+                proc.stdout.close()
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+
+
 class TestCheckCli(unittest.TestCase):
     """The one-shot --check mode that serves pre-commit hooks and CI."""
 

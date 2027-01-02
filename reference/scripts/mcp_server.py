@@ -1524,7 +1524,7 @@ def _mcp_repo_scan_cmd(
 
 
 _ACTIVE_SCAN_PROCS: set = set()
-_ACTIVE_PROCS_LOCK = threading.Lock()
+_ACTIVE_PROCS_LOCK = threading.RLock()  # the sigterm handler may interrupt a holder
 _SCAN_ID_RE = re.compile(r"^[0-9a-f]{8,32}$")
 
 
@@ -1565,6 +1565,13 @@ def _cleanup_all_active_scans() -> None:
 
 
 atexit.register(_cleanup_all_active_scans)
+
+
+def _on_sigterm(signum: int, _frame: Any) -> None:
+    """atexit does not run on a signal, and the scans live in their own sessions."""
+    _cleanup_all_active_scans()
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
 
 
 def _persist_scan_record(scans_dir: Path, record: Dict[str, Any]) -> None:
@@ -1961,6 +1968,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         except Exception as exc:
             print(f"error: gate failed: {exc}", file=sys.stderr)
             return 3
+    signal.signal(signal.SIGTERM, _on_sigterm)
     build_server(state).run()
     return 0
 
