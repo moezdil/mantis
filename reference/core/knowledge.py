@@ -872,8 +872,11 @@ def _sanitize_imported_ts(value: Any) -> Optional[str]:
 def _import_findings(conn: sqlite3.Connection, path: Path) -> Tuple[int, int]:
     """Inserts findings the database has not seen: a lineage (or signature)
     already present is left alone, since the database's row is at least as
-    current as the export's. Returns (inserted, skipped)."""
+    current as the export's. Two new lineages of one export stay two findings
+    even under the same signature (same-named functions in one file).
+    Returns (inserted, skipped)."""
     inserted = skipped = 0
+    inserted_sigs = set()  # signatures this import inserted with a lineage
     for rec in _iter_jsonl(path):
         filepath = _clean_rel_path(rec.get("filepath"))
         title = _scrub(rec.get("title"), MAX_SHORT_CHARS)
@@ -889,7 +892,8 @@ def _import_findings(conn: sqlite3.Connection, path: Path) -> Tuple[int, int]:
             if lineage and conn.execute("SELECT 1 FROM findings WHERE lineage_id = ? LIMIT 1", (lineage,)).fetchone():
                 skipped += 1
                 continue
-            if signature and conn.execute("SELECT 1 FROM findings WHERE signature = ? LIMIT 1", (signature,)).fetchone():
+            if signature and (not lineage or signature not in inserted_sigs) and conn.execute(
+                    "SELECT 1 FROM findings WHERE signature = ? LIMIT 1", (signature,)).fetchone():
                 skipped += 1
                 continue
             lines = [int(x) for x in _parse_list(rec.get("line_numbers"))
@@ -915,7 +919,7 @@ def _import_findings(conn: sqlite3.Connection, path: Path) -> Tuple[int, int]:
                 _scrub(rec.get("rca_summary")), json.dumps(code_paths),
             )
             if ts:
-                conn.execute(
+                cur = conn.execute(
                     """INSERT OR IGNORE INTO findings
                        (run_id, filepath, title, severity, description, line_numbers, remediation,
                         status, mantis_risk_score, impact_score, likelihood_score, priority,
@@ -924,7 +928,7 @@ def _import_findings(conn: sqlite3.Connection, path: Path) -> Tuple[int, int]:
                     (*base_vals, ts),
                 )
             else:
-                conn.execute(
+                cur = conn.execute(
                     """INSERT OR IGNORE INTO findings
                        (run_id, filepath, title, severity, description, line_numbers, remediation,
                         status, mantis_risk_score, impact_score, likelihood_score, priority,
@@ -932,6 +936,8 @@ def _import_findings(conn: sqlite3.Connection, path: Path) -> Tuple[int, int]:
                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     base_vals,
                 )
+            if signature and lineage and cur.rowcount > 0:
+                inserted_sigs.add(signature)
             inserted += 1
         except sqlite3.Error:
             skipped += 1
@@ -1057,7 +1063,7 @@ def _import_coverage(db_path: str, path: Path, repo_root: str, targets: List[str
     stamps every scanned path as covered in the spend ledger (zero tokens, so
     it never counts as a cost observation). Returns (runs, paths)."""
     from core.cost import record_spend
-    from core.memory import load_coverage, record_coverage
+    from core.memory import _coverage_stream, record_coverage
 
     raw = _read_bounded(path)
     if raw is None:
@@ -1069,16 +1075,28 @@ def _import_coverage(db_path: str, path: Path, repo_root: str, targets: List[str
     if not isinstance(data, dict):
         return 0, 0
     root = os.path.realpath(repo_root)
-    # What each target's ledger already holds, so replaying the same export
+    # What each target's ledger has ever held, so replaying the same export
     # twice (every per-file scan of a pull request imports it) adds nothing.
+    # The latest row keeps only the newest runs; the earlier rows have the rest.
     present: Dict[str, set] = {}
     for target in targets:
+        present[target] = set()
         try:
-            present[target] = {(str(r.get("run_id") or ""), tuple(sorted(r.get("examined") or [])))
-                               for r in (load_coverage(db_path, target).get("runs") or [])
-                               if isinstance(r, dict)}
-        except Exception:
-            present[target] = set()
+            conn = _connect(db_path)
+            try:
+                rows = conn.execute("SELECT content FROM campaign_artifacts WHERE artifact_type = ?",
+                                    (_coverage_stream(target),)).fetchall()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            rows = []
+        for (content,) in rows:
+            try:
+                present[target].update(
+                    (str(r.get("run_id") or ""), tuple(sorted(r.get("examined") or [])))
+                    for r in json.loads(content)["runs"] if isinstance(r, dict))
+            except (ValueError, TypeError, KeyError):
+                continue
     runs = 0
     for entry in _as_list(data.get("runs"))[:1000]:
         if not isinstance(entry, dict):

@@ -372,6 +372,24 @@ class TestImport(unittest.TestCase):
         self.assertEqual(after[victim["id"]]["severity"], "HIGH")
         self.assertEqual(after[victim["id"]]["filepath"], victim["filepath"])
 
+    def test_reimport_keeps_the_newest_coverage_runs(self):
+        from core.memory import load_coverage, record_coverage
+
+        def ledger():
+            return [r["run_id"] for r in load_coverage(self.db, self.repo)["runs"]]
+
+        path = Path(self.export, K.COVERAGE)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["runs"] = [{"run_id": f"run-{i}", "snapshot_id": "", "examined": ["src/app.py"]} for i in range(25)]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        K.import_knowledge(self.db, self.export, run_id="r1", repo_root=self.repo)
+        self.assertEqual(ledger(), [f"run-{i}" for i in range(5, 25)])
+        K.import_knowledge(self.db, self.export, run_id="r2", repo_root=self.repo)
+        self.assertEqual(ledger(), [f"run-{i}" for i in range(5, 25)])
+        record_coverage(self.db, "local", self.repo, ["src/app.py"])
+        K.import_knowledge(self.db, self.export, run_id="r3", repo_root=self.repo)
+        self.assertEqual(ledger(), [f"run-{i}" for i in range(6, 25)] + ["local"])
+
     def test_import_is_idempotent_and_defers_to_the_database(self):
         K.import_knowledge(self.db, self.export, run_id="r1", repo_root=self.repo)
         again = K.import_knowledge(self.db, self.export, run_id="r2", repo_root=self.repo)
@@ -466,6 +484,69 @@ class TestImport(unittest.TestCase):
             capture_output=True, text=True, timeout=240, env=env, cwd=str(_REF_ROOT))
         self.assertEqual(proc.returncode, 1)
         self.assertIn("--import-knowledge", proc.stdout + proc.stderr)
+
+
+class TestImportSameSignature(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="mantis_kn_")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.db = os.path.join(self.tmp, "k.db")
+        init_db(self.db)
+
+    def rec(self, lineage, line):
+        return {"filepath": "app.py", "title": "Command injection in run", "severity": "HIGH", "status": "confirmed",
+                "description": f"at line {line}", "line_numbers": [line], "cwe": "CWE-78",
+                "signature": "5160000000000000", "lineage_id": lineage, "run_id": "r1"}
+
+    def imported(self, *recs, queries=None):
+        path = Path(self.tmp, "findings.jsonl")
+        path.write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+        conn = K._connect(self.db)
+        try:
+            if queries is not None:
+                conn.set_trace_callback(queries.append)
+            counts = K._import_findings(conn, path)
+            conn.commit()
+            rows = conn.execute("SELECT lineage_id FROM findings ORDER BY id").fetchall()
+        finally:
+            conn.close()
+        return counts, [r[0] for r in rows]
+
+    def test_two_lineages_of_one_export_are_both_imported(self):
+        both = [self.rec("lin-1", 5), self.rec("lin-2", 12)]
+        self.assertEqual(self.imported(*both), ((2, 0), ["lin-1", "lin-2"]))
+        self.assertEqual(self.imported(*both), ((0, 2), ["lin-1", "lin-2"]))
+        # Another lineage, or none, for a finding the database already has is no second finding.
+        self.assertEqual(self.imported(self.rec("lin-3", 5), self.rec("", 5)), ((0, 2), ["lin-1", "lin-2"]))
+
+    def test_an_existing_row_without_a_lineage_is_not_doubled(self):
+        for stored in ("", None):
+            with self.subTest(stored=stored):
+                conn = K._connect(self.db)
+                conn.execute("DELETE FROM findings")
+                conn.execute("INSERT INTO findings (run_id, filepath, title, status, signature, lineage_id)"
+                             " VALUES ('r0', 'app.py', 't', 'confirmed', '5160000000000000', ?)", (stored,))
+                conn.commit()
+                conn.close()
+                # The line without a lineage must not vouch for the stored row.
+                self.assertEqual(self.imported(self.rec("", 5), self.rec("lin-2", 12)), ((0, 2), [stored]))
+
+    def test_an_existing_lineage_is_not_bypassed_by_an_export_that_names_it(self):
+        self.imported(self.rec("lin-1", 5))
+        for echo in ({"lineage_id": "lin-1"}, self.rec("lin-1", 5)):  # a rejected line, a valid one
+            with self.subTest(echo=echo):
+                self.assertEqual(self.imported(echo, self.rec("lin-2", 12)), ((0, 2), ["lin-1"]))
+
+    def test_a_lineage_after_a_line_without_one_is_the_same_finding(self):
+        self.assertEqual(self.imported(self.rec("", 5), self.rec("lin-2", 12)), ((1, 1), [None]))
+
+    def test_the_signature_lookup_stays_bounded(self):
+        queries = []
+        recs = [self.rec(f"lin-{n}", n + 1) for n in range(20)]
+        self.assertEqual(self.imported(*recs, queries=queries)[0], (20, 0))
+        lookups = [q for q in queries if "WHERE signature" in q]
+        self.assertTrue(lookups)
+        self.assertEqual([q for q in lookups if "LIMIT 1" not in q], [])
 
 
 class TestRefreshWorkflow(unittest.TestCase):

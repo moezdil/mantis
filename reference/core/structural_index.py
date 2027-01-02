@@ -65,7 +65,7 @@ from core.environments.staging import get_vetted_staging_files
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
-_EXTRACTOR_SCHEMA_VERSION = 7
+_EXTRACTOR_SCHEMA_VERSION = 8
 EXTRACTOR_NAME = "tree-sitter"
 STATE_DIRNAME = "structural_index"
 
@@ -330,7 +330,9 @@ _TYPE_ARGUMENT_TYPES = frozenset({
 _GENERIC_NAME_TYPES = frozenset({
     "generic_name", "member_binding_expression",             # csharp
     "template_method", "template_function", "template_type",  # cpp
+    "dependent_name",                                        # cpp `a.template f<T>`
 })
+_CALLED_NAME_TYPES = _NAME_LEAF_TYPES | _GENERIC_NAME_TYPES
 
 
 # --- Extraction -----------------------------------------------------------------
@@ -563,6 +565,11 @@ _AMBIENT_RECEIVERS = frozenset({
 _MAX_SPINE_HOPS = 64
 
 
+def _without_type_arguments(node) -> List[Any]:
+    return [k for k in node.named_children
+            if k.type not in _TYPE_ARGUMENT_TYPES and k.type not in _COMMENT_SIBLING_TYPES]
+
+
 def _rightmost_name_leaf(node) -> str:
     """The called name inside a callee expression: a.b.c() calls 'c'.
 
@@ -584,7 +591,7 @@ def _rightmost_name_leaf(node) -> str:
                 return cur.text.decode("utf-8", errors="replace")
             except Exception:
                 return ""
-        kids = [k for k in cur.named_children if k.type not in _TYPE_ARGUMENT_TYPES]
+        kids = _without_type_arguments(cur)
         if not kids:
             return ""
         for kid in reversed(kids):
@@ -602,8 +609,16 @@ def _rightmost_name_leaf(node) -> str:
 
 def _target_qualifier(target) -> str:
     """Immediate static receiver of a member/qualified call target, else ''."""
-    if target is not None and target.type == "generic_function":  # rust, scala `a.f<T>`
-        target = target.child_by_field_name("function")
+    hops = 0
+    while target is not None and hops < _MAX_SPINE_HOPS:
+        if target.type == "generic_function":  # rust `a.f::<T>`, scala `a.f[T][U]`
+            target = target.child_by_field_name("function")
+        elif target.type == "generic_type":  # java `new a.Box<T>()`
+            kids = _without_type_arguments(target)
+            target = kids[0] if len(kids) == 1 else None
+        else:
+            break
+        hops += 1
     if target is None or target.type in _NAME_LEAF_TYPES:
         return ""
     # Unwrap single-child expression / solidity struct_expression wrappers
@@ -624,7 +639,7 @@ def _target_qualifier(target) -> str:
         return ""
     recv = children[0]
     prop = children[-1]
-    if prop.type not in _NAME_LEAF_TYPES | _GENERIC_NAME_TYPES and target.type != "navigation_expression":
+    if prop.type not in _CALLED_NAME_TYPES and target.type != "navigation_expression":
         return ""
     if recv.type in _CALL_TYPES or "subscript" in recv.type or "index" in recv.type:
         return ""
@@ -988,6 +1003,9 @@ def extract_unit(rel_path: str, source: bytes, language: str, parser) -> Dict[st
                             arg_kids = ch.named_children
                             if arg_kids:
                                 first_arg = arg_kids[0]
+                                if first_arg.type == "binary_operator" and any(c.type == "when" for c in first_arg.children):
+                                    # `def f(x) when guard`: the head is the left side.
+                                    first_arg = first_arg.child_by_field_name("left") or first_arg
                                 if kw == "defmodule":
                                     try:
                                         elixir_name = first_arg.text.decode("utf-8", errors="replace").strip()

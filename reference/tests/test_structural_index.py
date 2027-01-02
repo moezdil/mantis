@@ -992,13 +992,18 @@ class LanguageCoverageTest(unittest.TestCase):
                 "Parse<int>(x)": ("", "Parse"), "new N.Box<Foo>()": ("N", "Box")}),
             ("a.rs", "fn m() { %s; }\n", {
                 "s.collect::<Vec<u8>>()": ("s", "collect"), "Foo::make::<u8>(x)": ("Foo", "make"),
-                "parse::<u8>(x)": ("", "parse")}),
+                "parse::<u8>(x)": ("", "parse"), "s.collect /* c */ ::<Vec<u8>>()": ("s", "collect")}),
             ("a.cpp", "void m() { %s; }\n", {
                 "a.get<int>(x)": ("a", "get"), "p->get<int>(x)": ("p", "get"),
-                "parse<int>(x)": ("", "parse"), "ns::make<int>(x)": ("", "make")}),
+                "parse<int>(x)": ("", "parse"), "ns::make<int>(x)": ("", "make"),
+                "a.template get<int>(x)": ("a", "get"), "p->template get<int>(x)": ("p", "get"),
+                "a.b.template get<int>(x)": ("b", "get"), "this->template get<int>(x)": ("this", "get")}),
             ("a.scala", "object A { def m() = { %s } }\n", {
-                "a.get[Int](x)": ("a", "get"), "parse[Int](x)": ("", "parse")}),
-            ("A.java", "class A { void m() { %s; } }\n", {"new a.Box<Foo>()": ("", "Box")}),
+                "a.get[Int](x)": ("a", "get"), "a.get[Int][String](x)": ("a", "get"), "parse[Int](x)": ("", "parse")}),
+            ("A.java", "class A { void m() { %s; } }\n", {
+                "new a.Box<Foo>()": ("a", "Box"), "new Outer.Box<Foo>()": ("Outer", "Box"),
+                "new a.Box<>()": ("a", "Box"), "new a.Box /* c */ <Foo>()": ("a", "Box"),
+                "new Box<Foo>()": ("", "Box")}),
         ):
             for code, want in cases.items():
                 with self.subTest(lang=fname, code=code):
@@ -1040,6 +1045,26 @@ class LanguageCoverageTest(unittest.TestCase):
                 with self.subTest(lang=fname, code=code):
                     got = self._calls(fname, wrap % code)
                     self.assertEqual({e for e in got if e[1] == want[1]}, {want})
+
+    def test_a_guarded_elixir_function_keeps_its_name(self):
+        parser = _load_parser("elixir")
+        if parser is None:
+            self.skipTest("no parser for elixir")
+        src = (
+            "defmodule M do\n"
+            "  def pos(x) when x > 0 do\n    helper(x)\n  end\n"
+            "  defp guarded(x, y) when is_nil(x) and y > 1, do: helper(y)\n"
+            "  def two(x) when is_a(x) when is_b(x), do: x\n"
+            "  def bare when true, do: 1\n"
+            "  def plain(x), do: x\n"
+            "end\n"
+        )
+        unit = extract_unit("m.ex", src.encode(), "elixir", parser)
+        names = {s["symbol_id"]: s["qualified_name"] for s in unit["symbols"]}
+        self.assertEqual(sorted(set(names.values()) - {"<module>"}),
+                         ["M", "M.bare", "M.guarded", "M.plain", "M.pos", "M.two"])
+        self.assertEqual([(names[e["caller_id"]], e["callee_name"]) for e in unit["edges"]],
+                         [("M.pos", "helper"), ("M.guarded", "helper")])
 
     def test_chained_calls_store_no_growing_qualifier(self):
         for fname, src in (
