@@ -4469,7 +4469,12 @@ def _parse_finding_calibration(
             pass
 
     # Regex score match (for scripted test replies or unstructured replies: e.g. "Score: 90")
-    score_match = re.search(r"(?:score|calibration)[:\s]+([0-9]+(?:\.[0-9]+)?)", resp_text, re.IGNORECASE)
+    # An impact or likelihood score is an input to the risk score, on a 1 to 5 scale.
+    score_match = re.search(
+        r"(?<!impact[ _])(?<!likelihood[ _])(?:score|calibration)[:\s]+([0-9]+(?:\.[0-9]+)?)",
+        resp_text,
+        re.IGNORECASE,
+    )
     if score_match:
         try:
             val = float(score_match.group(1))

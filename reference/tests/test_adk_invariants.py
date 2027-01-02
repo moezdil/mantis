@@ -2501,6 +2501,13 @@ Claims a scanner verified it.
         self.assertEqual(parsed_script.mantis_risk_score, 9.0)
         self.assertEqual(parsed_script.priority, "CRITICAL")
 
+        # The risk score counts, not the impact or likelihood it was built from
+        prose = "Impact score: 5 (RCE). likelihood_score: 4. Final mantis_risk_score: 9.0, priority CRITICAL."
+        parsed_prose = _parse_finding_calibration(prose, f_id=5, fallback_finding={"severity": "CRITICAL"})
+        self.assertEqual((parsed_prose.mantis_risk_score, parsed_prose.priority), (9.0, "CRITICAL"))
+        only_inputs = _parse_finding_calibration("Impact score: 2.", f_id=6, fallback_finding={"severity": "HIGH"})
+        self.assertEqual(only_inputs.priority, "HIGH")
+
         # Deterministic fallback on unparseable text
         fallback_finding = {"severity": "HIGH", "repro_status": "failed_to_reproduce"}
         fallback_parsed = _parse_finding_calibration("Unparseable gibberish", f_id=4, fallback_finding=fallback_finding)
