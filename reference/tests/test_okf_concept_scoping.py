@@ -92,9 +92,8 @@ class ExplicitIdStabilityTest(unittest.TestCase):
         rows = read_okf_concepts(dst, resource="src/vault.py", run_id="run-2")
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["title"], "Crypto Vault")
-        # Import derives its own id from the bundle filename; the regression
-        # pin is that no "@<resource>" qualification leaks into it.
-        self.assertNotIn("@", rows[0]["concept_id"])
+        # The id comes back as it was recorded, with no "@<resource>" added to it.
+        self.assertEqual(rows[0]["concept_id"], "entities/crypto_vault")
 
     def test_a_bundle_round_trip_keeps_ids_and_file_names(self):
         ids = ["Auth Model!", "entities/vault", "workspace/kb/auth.md"]
@@ -110,6 +109,30 @@ class ExplicitIdStabilityTest(unittest.TestCase):
             self.assertEqual(sorted(c["concept_id"] for c in read_okf_concepts(self.db, run_id=f"run-{i + 1}")), ids)
         self.assertEqual(names[0], names[1])
         self.assertEqual(names[0], names[2])
+
+    def test_an_import_that_is_indexed_again_keeps_one_clamped_row(self):
+        for n, (cid, kind) in enumerate((("entities/vault", "entity"),
+                                         ("sub/workspace/kb/auth.md", "Component Entity"))):
+            with self.subTest(concept_id=cid):
+                record_okf_concept(self.db, f"c{n}-0", {"concept_id": cid, "type": kind, "title": "T",
+                                                       "generated_by": "human", "body_markdown": "b"})
+                for i in range(3):
+                    bundle = self.tmp / f"bundle-{n}-{i}"
+                    export_okf_bundle(self.db, str(bundle), run_id=f"c{n}-{i}")
+                    import_okf_bundle(self.db, str(bundle), run_id=f"c{n}-{i + 1}", trust_tier="human_reviewed")
+                    rows = read_okf_concepts(self.db, run_id=f"c{n}-{i + 1}")
+                    self.assertEqual([(r["concept_id"], r["generated_by"], r["trust_tier"]) for r in rows],
+                                     [(cid, "agent", "unverified")])
+
+    def test_a_file_without_an_id_keeps_its_name(self):
+        from core.database import _okf_slug
+
+        name = _okf_slug("auth")
+        bundle = self.tmp / "bundle"
+        bundle.mkdir()
+        (bundle / name).write_text("---\ntitle: Auth\n---\nb\n", encoding="utf-8")
+        import_okf_bundle(self.db, str(bundle), run_id="imp")
+        self.assertEqual([c["concept_id"] for c in read_okf_concepts(self.db, run_id="imp")], [name])
 
     def test_an_id_that_does_not_match_the_file_name_is_ignored(self):
         bundle = self.tmp / "bundle"

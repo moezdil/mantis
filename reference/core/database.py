@@ -3782,10 +3782,12 @@ def parse_okf_markdown(content: str, default_concept_id: str = "") -> Optional[D
     raw_resource = str(frontmatter_dict.get("resource") or "").strip()
     norm_resource = canonical_filepath(raw_resource, target_file=raw_resource) if raw_resource else ""
 
-    concept_id = default_concept_id or frontmatter_dict.get("id") or title.lower().replace(" ", "_")
+    explicit_id = frontmatter_dict.get("id")
+    concept_id = default_concept_id or explicit_id or title.lower().replace(" ", "_")
 
     return {
         "concept_id": concept_id,
+        "explicit_id": explicit_id if isinstance(explicit_id, str) else "",
         "type": concept_type,
         "title": title,
         "resource": norm_resource,
@@ -4007,11 +4009,12 @@ def export_okf_bundle(db_path: str, output_dir: str, run_id: Optional[str] = Non
             continue
 
         fm = {
-            "id": c.get("concept_id"),
             "type": c.get("type"),
             "title": c.get("title"),
             "status": c.get("status", "stable"),
         }
+        if c.get("concept_id"):
+            fm["id"] = c.get("concept_id")
         if c.get("resource"):
             fm["resource"] = c.get("resource")
         if c.get("tags"):
@@ -4083,9 +4086,8 @@ def import_okf_bundle(
                     if parsed:
                         # The file's own id, when it is the one this name was made from:
                         # an id taken from the name would gain a hash on every export.
-                        own_id = str(parse_okf_markdown(content)["concept_id"])
-                        if _okf_slug(own_id) == rel_p:
-                            parsed["concept_id"] = own_id
+                        if parsed["explicit_id"] and _okf_slug(parsed["explicit_id"]) == rel_p:
+                            parsed["concept_id"] = parsed["explicit_id"]
                         parsed["trust_tier"] = trust_tier
                         record_okf_concept(db_path, run_id, parsed)
                         record_artifact(
@@ -4095,6 +4097,7 @@ def import_okf_bundle(
                             rel_p,
                             content,
                             metadata={"trust_tier": trust_tier, "agent_authored": True},
+                            concept_id=parsed["concept_id"],
                         )
                         imported_count += 1
                 except Exception:
@@ -4113,7 +4116,8 @@ def _artifact_resource(metadata_json: Any) -> str:
     return str(meta.get("resource") or "") if isinstance(meta, dict) else ""
 
 
-def record_artifact(db_path: str, run_id: str, artifact_type: str, filepath: str, content: str, metadata: Optional[dict] = None):
+def record_artifact(db_path: str, run_id: str, artifact_type: str, filepath: str, content: str,
+                    metadata: Optional[dict] = None, concept_id: Optional[str] = None):
     """Record a campaign artifact in the database, replacing prior rows for the
     same filepath in this run AND the same campaign.
 
@@ -4122,7 +4126,9 @@ def record_artifact(db_path: str, run_id: str, artifact_type: str, filepath: str
     path by campaign B must not replace campaign A's: the row's campaign is
     `metadata.resource` (the campaign target, which the tools record), and
     only rows of that campaign are replaced. Run-level artifacts (no
-    resource) replace run-level rows, as before."""
+    resource) replace run-level rows, as before.
+
+    `concept_id` is the id to index a document under when it is not `filepath`."""
     resource = str((metadata or {}).get("resource") or "")
     with _db(db_path) as conn:
         cursor = conn.cursor()
@@ -4157,6 +4163,8 @@ def record_artifact(db_path: str, run_id: str, artifact_type: str, filepath: str
         try:
             parsed = parse_okf_markdown(content, default_concept_id=filepath)
             if parsed:
+                if concept_id:
+                    parsed["concept_id"] = concept_id
                 if artifact_type == "threat_model" and parsed["type"] in ("Generic Concept", "Untitled Concept"):
                     parsed["type"] = "Threat Model"
                 elif artifact_type in ("summary", "architecture") and parsed["type"] in ("Generic Concept", "Untitled Concept"):
