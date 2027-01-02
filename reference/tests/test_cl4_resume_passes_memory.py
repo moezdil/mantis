@@ -86,7 +86,7 @@ from core.knowledge import export_knowledge, import_knowledge  # noqa: E402
 from core.memory import recall, recall_for_stage  # noqa: E402
 from core.schemas import ReviewVerdict  # noqa: E402
 from scripts.launch import build_parser  # noqa: E402
-from tools.research_tools import get_findings  # noqa: E402
+from tools.research_tools import get_findings, list_files, read_file  # noqa: E402
 from tools.sandbox_tools import _record_finding_evidence  # noqa: E402
 
 
@@ -653,8 +653,17 @@ class TestMultiPassIsolationAndPassLedger(unittest.TestCase):
             ResilientLiteLlm._inject_active_findings_state(req)
             self.assertNotIn("SQL Injection in login", str(req.config.system_instruction))
 
+            # The finding files are the same rows under another name.
+            p1_file = f"workspace/findings/{p1_rows[0]['id']}.json"
+            for node in ("researcher", "reviewer"):
+                ctx_p2.active_node = node
+                self.assertIn("Zero findings recorded", get_findings())
+                self.assertNotIn("SQL Injection in login", asyncio.run(read_file(p1_file)))
+                self.assertNotIn(p1_file, asyncio.run(list_files("workspace/findings")))
+            ctx_p2.active_node = "reporter"
+            self.assertIn("SQL Injection in login", asyncio.run(read_file(p1_file)))
+            self.assertIn(p1_file, asyncio.run(list_files("workspace/findings")))
             ctx_p2.active_node = "reviewer"
-            self.assertIn("Zero findings recorded", get_findings())
 
             # Pass 2 independently rediscovers the exact same location/title and then dismisses it in Pass 2:
             write_findings(self.db, self.slice_dir, [finding_payload], run_id=run_id)

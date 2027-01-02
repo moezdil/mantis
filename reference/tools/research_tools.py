@@ -213,11 +213,7 @@ async def read_file(filepath: str, start_line: int = 0, end_line: int = 0) -> st
                     finding_target = clean_path.split("/")[-1].removesuffix(".json") if "/" in clean_path else ""
                     if finding_target in ("*", "findings", ""):
                         return get_findings()
-                    active_node = str(getattr(ctx, "active_node", "") or "")
-                    own_scope = None if active_node in _RUN_WIDE_FINDINGS_NODES else (getattr(ctx, "target_file", "") or None)
-                    findings = read_findings(
-                        resolved_db, run_id=ctx.run_id, scope_path=own_scope, campaign=own_scope
-                    )
+                    findings = _finding_file_rows(ctx, resolved_db)
                     if findings:
                         for f in findings:
                             f_id = str(f.get("id"))
@@ -1573,6 +1569,28 @@ def _bounded_findings(own: list, others: list) -> list:
     return rows
 
 
+def _blind_to_earlier_passes(ctx: Any) -> bool:
+    node = str(getattr(ctx, "active_node", "") or "")
+    return (
+        int(getattr(ctx, "pass_index", 1) or 1) > 1
+        and not bool(getattr(ctx, "reported_in_pass", False))
+        and (node == "researcher" or node.startswith("researcher_"))
+    )
+
+
+def _finding_file_rows(ctx: Any, resolved_db: str) -> list:
+    """The rows behind workspace/findings/<id>.json, scoped as get_findings scopes them."""
+    if _blind_to_earlier_passes(ctx):
+        return []
+    if str(getattr(ctx, "active_node", "") or "") in _RUN_WIDE_FINDINGS_NODES:
+        return read_findings(resolved_db, run_id=ctx.run_id)
+    scope = getattr(ctx, "target_file", "") or None
+    return read_findings(
+        resolved_db, run_id=ctx.run_id, scope_path=scope, campaign=scope,
+        pass_index=max(1, int(getattr(ctx, "pass_index", 1) or 1)),
+    )
+
+
 def get_findings(filepath: str = "") -> str:
     """Retrieves recorded vulnerability findings for the current run context or target file."""
     ctx = current_run_context.get()
@@ -1594,11 +1612,7 @@ def get_findings(filepath: str = "") -> str:
         # In blind repeat passes (--passes > 1), researcher starts blind to
         # earlier passes' findings until it submits its own report_findings,
         # preventing anchor bias against undiscovered vulnerability classes.
-        if (
-            int(getattr(ctx, "pass_index", 1) or 1) > 1
-            and not bool(getattr(ctx, "reported_in_pass", False))
-            and (active_node == "researcher" or active_node.startswith("researcher_"))
-        ):
+        if _blind_to_earlier_passes(ctx):
             return "NO_DATA: Zero findings recorded in this pass yet."
         run_wide = active_node in _RUN_WIDE_FINDINGS_NODES
         pass_filter = None if run_wide else max(1, int(getattr(ctx, "pass_index", 1) or 1))
@@ -2013,7 +2027,7 @@ async def list_files(directory: str = "") -> str:
                         if clean_dir == "workspace" or fp_norm.startswith(clean_dir):
                             items.add(fp_norm)
 
-                findings = read_findings(resolved_db, run_id=ctx.run_id)
+                findings = _finding_file_rows(ctx, resolved_db)
                 if clean_dir in ("workspace/findings", "findings", "workspace"):
                     for f in findings:
                         items.add(f"workspace/findings/{f['id']}.json")
