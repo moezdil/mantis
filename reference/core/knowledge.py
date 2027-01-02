@@ -290,46 +290,88 @@ def _keeps_over_later(kept: Dict[str, Any], later: Dict[str, Any]) -> bool:
     return kept_rank >= 4 and kept_rank > finding_assurance_rank(later.get("status"))
 
 
-# A URL, a call chain or a Windows path: never one file of this repository.
-_NOT_ONE_FILE_RE = re.compile(r"://|->|=>|\u2192|^[A-Za-z]:[\\/]")
+# A URL, a call chain, or a Windows path or namespace: never one file of this repository.
+_NOT_ONE_FILE_RE = re.compile(r"://|->|=>|\u2192|\\|^[A-Za-z]:/")
+_MAX_PATH_CHARS = 4096
+_MAX_COLONS = 32
 
 
-def _code_path_in_repo(raw: str, filepath: str, run_root: str, repo_root: str) -> str:
-    """`raw`, a `code_paths` entry of a run over `run_root`, relative to `repo_root`.
+def _root_spellings(root: str) -> Tuple[str, str]:
+    """(real path, path as given) of a scan root; the directory, for a single file."""
+    real, given = os.path.realpath(root), os.path.abspath(root)
+    if os.path.isfile(real):
+        real, given = os.path.dirname(real), os.path.dirname(given)
+    return real, given if os.path.realpath(given) == real else real
+
+
+def _below(path: str, root: str) -> str:
+    """`path` relative to `root` by name alone: '.' for the root, '' when outside."""
+    if path == root:
+        return "."
+    prefix = root.rstrip(os.sep) + os.sep
+    return path[len(prefix):].replace(os.sep, "/") if path.startswith(prefix) else ""
+
+
+def _is_file_below(root: str, rel: str) -> bool:
+    """Whether `rel` is a regular file under `root`, without following a link."""
+    path, mode = root, 0
+    try:
+        for part in rel.split("/"):
+            path = os.path.join(path, part)
+            mode = os.lstat(path).st_mode
+            if stat.S_ISLNK(mode):
+                return False
+    except (OSError, ValueError):
+        return False
+    return stat.S_ISREG(mode)
+
+
+def _code_path_in_repo(raw: str, filepath: str, run: Tuple[str, str], repo: Tuple[str, str]) -> str:
+    """`raw`, a `code_paths` entry of a run over `run`, relative to `repo` (both `_root_spellings`).
 
     `filepath` is the finding's own path in the repository. An entry that is not
     one file reference (a symbol, a route, prose) comes back as it is, and a file
-    outside the repository as ''. A `:line` or `:symbol` locator is kept.
+    outside the repository as ''. A `:line` or `:symbol` locator is kept. Paths are
+    resolved by name; only a name inside one of the roots is ever looked up on disk.
     """
-    from core.database import _strip_leading_dotslash
+    run_root, repo_root = run[0], repo[0]
 
-    def resolve(path: str) -> str:
-        if not os.path.isabs(path):  # by name, like a finding's own path: links are not followed
-            path = os.path.normpath(os.path.join(run_root, _strip_leading_dotslash(path)))
-            root = os.path.realpath(repo_root)
-            rel = os.path.relpath(path, root).replace(os.sep, "/")
-        else:
-            rel = _relativize(path, repo_root)
-        return "" if rel == "." or rel.split("/")[0] == ".." else rel
+    def absolute(path: str) -> str:
+        path = os.path.normpath(os.path.join(run_root, path))
+        for real, given in (run, repo):
+            rel = _below(path, given)
+            if rel:
+                return os.path.normpath(os.path.join(real, rel))
+        return path
 
     def known(path: str) -> bool:
-        return bool(path) and (resolve(path) == filepath or os.path.isfile(os.path.join(run_root, path)))
+        if not path or len(path) > _MAX_PATH_CHARS:
+            return False
+        path = absolute(path)
+        if filepath and _below(path, repo_root) == filepath:
+            return True
+        return any(rel and _is_file_below(root, rel)
+                   for root, rel in ((r, _below(path, r)) for r in (run_root, repo_root)))
 
     s = raw.strip()
     if not s or _NOT_ONE_FILE_RE.search(s):
         return raw
     # A file name can hold a colon itself, so the longest known file wins.
     colons = [i for i, c in enumerate(s) if c == ":"]
-    end = next((i for i in [len(s), *reversed(colons)] if known(s[:i])), -1)
+    end = next((i for i in [len(s), *colons[:-_MAX_COLONS - 1:-1]] if known(s[:i])), -1)
     is_known = end >= 0
     if not is_known:
         end = colons[0] if colons else len(s)
     path, locator = s[:end], s[end:]
     if not path or re.search(r"\s", locator):
         return raw
+    target = absolute(path)
+    rel = _below(target, repo_root)
+    if rel == ".":
+        rel = ""
     if os.path.isabs(path):
         # Outside both roots it may be a route (`/api/users`), not a file.
-        return resolve(path) + locator if resolve(path) else "" if _relativize(path, run_root) else raw
+        return rel + locator if rel else "" if _below(target, run_root) else raw
     if not is_known:
         if re.match(r":[:/]|:$", locator) or re.search(r"\s/|/\s|/$", path):
             return raw  # `Auth::run`, `GET /users`, `users/:id`
@@ -337,7 +379,6 @@ def _code_path_in_repo(raw: str, filepath: str, run_root: str, repo_root: str) -
             return raw  # a bare symbol, or prose
         if re.search(r"\s", path) and not re.search(r"/|\.\w+$", path):
             return raw
-    rel = resolve(path)
     return rel + locator if rel else ""
 
 
@@ -366,8 +407,11 @@ def _export_findings(
         # inside it. The run may have scanned a sub-directory (or a parent).
         raw_fp = str(r.get("filepath") or "")
         if repo_root and (os.path.isabs(raw_fp) or _finding_run_root(r.get("run_id"), rmap)):
-            rel_fp = (_relativize(raw_fp, repo_root) if os.path.isabs(raw_fp)
-                      else resolve_finding_path_for_root(raw_fp, r.get("run_id"), repo_root, rmap)[1])
+            try:
+                rel_fp = (_relativize(raw_fp, repo_root) if os.path.isabs(raw_fp)
+                          else resolve_finding_path_for_root(raw_fp, r.get("run_id"), repo_root, rmap)[1])
+            except (ValueError, OSError):
+                rel_fp = ""
             if not rel_fp or rel_fp == ".":
                 continue
             r["filepath"] = rel_fp
@@ -384,11 +428,16 @@ def _export_findings(
             continue
         latest[key] = r  # ORDER BY id ASC
     out: List[Dict[str, Any]] = []
+    repo = _root_spellings(repo_root) if repo_root else ("", "")
+    spellings = {root: _root_spellings(root) for root in set(rmap.values())} if repo_root else {}
     for r in latest.values():
-        run_root = _finding_run_root(r.get("run_id"), rmap)
-        if repo_root and run_root:
-            r["code_paths"] = [p for p in (_code_path_in_repo(x, r["filepath"], run_root, repo_root)
-                                           for x in _parse_list(r.get("code_paths")) if isinstance(x, str)) if p]
+        run = spellings.get(rmap.get(str(r.get("run_id") or "").strip(), ""))
+        if run:
+            # Scrubbed first: resolving a path rewrites it, and a rewritten secret is
+            # no longer recognised. The limit leaves room for an absolute root.
+            limit = _MAX_PATH_CHARS + max(map(len, (*run, *repo)))
+            scrubbed = [_scrub(x, limit) for x in _parse_list(r.get("code_paths")) if isinstance(x, str)]
+            r["code_paths"] = [p for p in (_code_path_in_repo(x, r["filepath"], run, repo) for x in scrubbed) if p]
         rec: Dict[str, Any] = {}
         for f in FINDING_FIELDS:
             v = models.get(str(r.get("run_id") or ""), "") if f == "model" else r.get(f)

@@ -31,6 +31,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _REF_ROOT = Path(__file__).resolve().parent.parent
 if str(_REF_ROOT) not in sys.path:
@@ -169,6 +170,70 @@ class TestExport(unittest.TestCase):
     def test_a_nul_in_a_code_path_does_not_stop_the_export(self):
         self.assertEqual(self.exported_from(self.repo, (self.repo, "top.py", ["/foo\x00bar"], {})),
                          [("top.py", ["/foobar"])])
+
+    def test_a_second_file_named_without_a_line_is_rebased(self):
+        src = os.path.join(self.repo, "src")
+        Path(src, "util.py").write_text("x = 1\n")
+        self.assertEqual(self.exported_from(self.repo, (src, "app.py", ["util.py", "gone.py"], {})),
+                         [("src/app.py", ["src/util.py", "gone.py"])])
+
+    def test_the_export_does_not_tell_which_files_exist_outside_the_repo(self):
+        Path(self.tmp, "secret_exists.txt").write_text("x\n")
+        src = os.path.join(self.repo, "src")
+        for name, target in (("probe_yes", "secret_exists.txt"), ("probe_no", "secret_missing.txt")):
+            os.symlink(os.path.join(self.tmp, target), os.path.join(src, name))
+        os.symlink(self.tmp, os.path.join(src, "out"))
+        outside = ["../secret_exists.txt:", "../secret_missing.txt:"]
+        self.assertEqual(self.exported_from(self.repo, (self.repo, "top.py", outside, {})), [("top.py", outside)])
+        links = ["probe_yes", "probe_no", "out/secret_exists.txt:", "out/secret_missing.txt:"]
+        self.assertEqual(self.exported_from(self.repo, (src, "app.py", links, {})), [("src/app.py", links)])
+        looked_up = []
+        real_lstat, real_stat = os.lstat, os.stat
+        spellings = (K._root_spellings(src), K._root_spellings(self.repo))
+        with mock.patch.object(os, "lstat", lambda p, *a, **k: looked_up.append(str(p)) or real_lstat(p, *a, **k)), \
+                mock.patch.object(os, "stat", lambda p, *a, **k: looked_up.append(str(p)) or real_stat(p, *a, **k)):
+            for entry in (*outside, *links, os.path.join(self.tmp, "secret_exists.txt:3"), "../../secret_exists.txt:3"):
+                K._code_path_in_repo(entry, "src/app.py", *spellings)
+        root = spellings[1][0] + os.sep
+        self.assertTrue(looked_up)
+        self.assertEqual([p for p in looked_up if not p.startswith(root) or "/out/" in p], [])
+
+    def test_many_colons_cost_a_bounded_number_of_lookups(self):
+        spellings = (K._root_spellings(self.repo),) * 2
+        with mock.patch.object(K, "_is_file_below", return_value=False) as lookup:
+            for entry in (":" * 1000, "/:" * 150, "a:" * 1000, "x" * 5000):
+                lookup.reset_mock()
+                K._code_path_in_repo(entry, "top.py", *spellings)
+                self.assertLessEqual(lookup.call_count, 2 * (K._MAX_COLONS + 1))
+
+    def test_code_paths_are_scrubbed_before_they_are_resolved(self):
+        secrets = ["aws_secret_access_key=" + "A" * 10 + "//" + "A" * 28, 'password="ab//cdef"',
+                   'password="a/../secret_value_12345"']
+        [(_path, exported)] = self.exported_from(self.repo, (self.repo, "top.py", secrets, {}))
+        text = "\n".join(exported)
+        for leak in ("AAAAAAAA", "cdef", "secret_value"):
+            self.assertNotIn(leak, text)
+        src = os.path.join(self.repo, "src")
+        hidden = [f"{self.repo}/top.py:10", f"{self.repo}/top\x00.py:11", f"{self.repo}\u200b/top.py:12",
+                  "..\x00/outside.py:5", "..\u200b/outside.py:6", "src/util.py:4"]
+        self.assertEqual(self.exported_from(src, (self.repo, "src/util.py", hidden, {})),
+                         [("util.py", ["util.py:4"])])
+
+    def test_dot_slashes_and_backslashes_do_not_lose_an_entry(self):
+        paths = [".//app.py:4", "./lib/x.py:4", "\\\\server\\share\\a.py:4", "\\App\\Auth:4"]
+        self.assertEqual(self.exported_from(self.repo, (self.repo, "top.py", paths, {})),
+                         [("top.py", ["app.py:4", "lib/x.py:4", *paths[2:]])])
+
+    def test_a_root_reached_through_a_link_is_still_recognised(self):
+        link = os.path.join(self.tmp, "link")
+        os.symlink(self.repo, link)
+        self.assertEqual(
+            self.exported_from(self.repo, (os.path.join(link, "src"), "app.py", [f"{link}/src/util.py:4"], {})),
+            [("src/app.py", ["src/util.py:4"])])
+
+    def test_a_nul_in_a_filepath_does_not_stop_the_export(self):
+        self.assertEqual(self.exported_from(self.repo, (self.repo, " /foo\x00bar", [], {}),
+                                            (self.repo, "top.py", [], {"title": "other"})), [("top.py", [])])
 
     def test_a_colon_in_a_directory_name_is_not_a_line_suffix(self):
         root = os.path.join(self.repo, "dir:1")
