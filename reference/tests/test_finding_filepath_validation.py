@@ -698,6 +698,24 @@ class CodePathLineNumberTest(unittest.TestCase):
             lines = {f["title"]: f["line_numbers"] for f in read_findings(db, run_id="r")}
         self.assertEqual(lines, {"own": [121, 130], "other": None})
 
+    def test_a_directory_path_is_replaced_whatever_the_working_directory(self):
+        import os
+        import tempfile
+
+        from core.database import init_db, read_findings, write_findings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "repo")
+            os.makedirs(os.path.join(repo, "src", "handlers"))
+            self.addCleanup(os.chdir, os.getcwd())
+            for cwd in (repo, tmp):
+                os.chdir(cwd)
+                db = os.path.join(tmp, f"{os.path.basename(cwd)}.db")
+                init_db(db)
+                write_findings(db, repo, [{"title": "t", "description": "d", "filepath": "src/handlers",
+                                           "code_paths": ["src/handlers/login.py:42"]}], run_id="r")
+                self.assertEqual(read_findings(db, run_id="r")[0]["filepath"], "src/handlers/login.py", cwd)
+
     def test_lines_follow_the_path_the_finding_ends_up_with(self):
         import os
         import tempfile

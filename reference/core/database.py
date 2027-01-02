@@ -1469,6 +1469,18 @@ def _canonical_query_filepath(
     return canonical_filepath(real_raw, target_file=os.path.dirname(real_raw))
 
 
+def _is_target_dir(path: str, *roots: str) -> bool:
+    """True when `path` is a directory. A relative one is looked up under the
+    target (`roots` and the active run's), never under the working directory."""
+    if os.path.isabs(path):
+        return os.path.isdir(path)
+    from core.context import current_run_context
+
+    ctx = current_run_context.get()
+    roots += (str(getattr(ctx, "path_root", "") or ""), str(getattr(ctx, "jail_dir", "") or ""))
+    return any(r and os.path.isdir(os.path.join(r, path)) for r in roots)
+
+
 def _ensure_run_target_root(conn: sqlite3.Connection, run_id: Any, target_root: str) -> None:
     """Persists `target_root` in `runs.metadata_json` for `run_id` without overwriting an
     existing recorded root."""
@@ -1651,7 +1663,7 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
             if raw_fp:
                 if filepath and os.path.isdir(filepath) and raw_fp in (filepath, os.path.basename(filepath), "."):
                     is_dir_or_root = True
-                elif os.path.isdir(raw_fp):
+                elif _is_target_dir(raw_fp, filepath, roots_map.get(str(run_id or ""), "")):
                     is_dir_or_root = True
 
             if (not raw_fp or is_dir_or_root) and code_paths:
@@ -2356,7 +2368,7 @@ def update_status(db_path: str, filepath: str, run_id: str, status: str,
         """, (status, run_id, *scope_params, *id_params))
 
         # Upgrade OKF concepts trust tier on dynamic sandbox confirmation strictly for this specific resource
-        if status in ("dynamic_confirmed", "patch_verified") and norm_fp and not os.path.isdir(norm_fp):
+        if status in ("dynamic_confirmed", "patch_verified") and norm_fp and not _is_target_dir(norm_fp):
             from datetime import datetime, timezone
             now_iso = datetime.now(timezone.utc).isoformat()
             cursor.execute(
@@ -2539,7 +2551,7 @@ def record_finding_patch(
                 """,
                 (fid, run_id, *own_params),
             )
-            if finding_fp and not os.path.isdir(finding_fp):
+            if finding_fp and not _is_target_dir(finding_fp):
                 from datetime import datetime, timezone
 
                 now_iso = datetime.now(timezone.utc).isoformat()
