@@ -426,6 +426,19 @@ class TestGateVerdicts(unittest.TestCase):
         self.assertEqual(out["verdict"], "PASS", out["reasons"])
         self.assertEqual(out["findings"], [])
 
+    def test_archived_finding_of_another_repository_is_not_listed(self):
+        from core.database import record_run
+
+        other = Path(self.tmp) / "other"
+        other.mkdir()
+        record_run(self.state.db_path, "run-o", "m", metadata={"target_root": str(other)})
+        self._write_finding("HIGH", status="archived")
+        write_findings(self.state.db_path, str(other / "app.py"),
+                       [{"title": "elsewhere", "description": "d", "severity": "HIGH", "filepath": "app.py"}],
+                       run_id="run-o", status="archived")
+        out = mcp_server.check_change(self.state, diff=DIFF_IN_HELPER)
+        self.assertEqual([f["title"] for f in out["findings"]], ["HIGH issue in app.py"])
+
     def test_block_on_open_high_in_changed_file(self):
         self._write_finding("HIGH")
         out = mcp_server.check_change(self.state, diff=DIFF_IN_HELPER)

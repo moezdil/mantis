@@ -1461,6 +1461,10 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
         for f in read_findings(state.db_path):
             if str(f.get("status") or "").lower() != ARCHIVED_STATUS:
                 continue
+            if not run_belongs_to_active_target(
+                state.db_path, f.get("run_id"), active_root=repo_root, roots_map=roots_map
+            ):
+                continue
             f_fp = str(f.get("filepath") or "")
             if not any(_finding_matches(state, f_fp, c) for c in changed):
                 continue
