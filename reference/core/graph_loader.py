@@ -4596,6 +4596,7 @@ def create_calibrator_node(
             record_calibration,
             read_artifact,
         )
+        from core.llm_gateway import wrap_untrusted_content
         from core.schemas import FindingCalibration
 
         run_ctx = _stamp_active_node(node_id)
@@ -4701,8 +4702,8 @@ def create_calibrator_node(
             f_rem = f.get("remediation", "")
             f_reason = f.get("triage_reasoning") or ""
 
-            finding_prompt = (
-                f"Evaluate and calibrate the following vulnerability finding strictly according to the Mantis calibration matrix and rules:\n\n"
+            # Written by a model that read the target: data, like in get_findings.
+            finding_text = (
                 f"- Finding ID: {f_id}\n"
                 f"- Title: {f_title}\n"
                 f"- Filepath: {f_path}\n"
@@ -4717,8 +4718,12 @@ def create_calibrator_node(
                 f"- Proposed Remediation: {f_rem}\n"
                 f"- Upstream Triage Reasoning: {f_reason}\n"
             )
+            finding_prompt = (
+                "Evaluate and calibrate the following vulnerability finding strictly according to the Mantis calibration matrix and rules:\n\n"
+                + wrap_untrusted_content(finding_text, filename="finding") + "\n"
+            )
             if tm_text:
-                finding_prompt += f"\nTarget Threat Model Context:\n{tm_text[:2000]}\n"
+                finding_prompt += "\nTarget Threat Model Context:\n" + wrap_untrusted_content(tm_text[:2000], filename="threat_model") + "\n"
 
             finding_prompt += (
                 "\nRequired Output: Call the 'set_model_response' tool with the structured calibration verdict containing:\n"
