@@ -100,6 +100,7 @@ try:
         _compact_threat_model,
         _compact_vulnerability_pattern,
         _extract_first_sentence_or_bullet,
+        _is_another_file,
         run_belongs_to_active_target,
         run_target_roots,
     )
@@ -111,6 +112,9 @@ except (ImportError, ModuleNotFoundError):
 
     def run_target_roots(db_path: str) -> Dict[str, str]:
         return {}
+
+    def _is_another_file(resource: str, filepath: str, norm_fp: str, eff_root: str = "") -> bool:
+        return bool(resource) and os.path.isfile(resource) and not resource.endswith("/" + norm_fp)
 
     def run_belongs_to_active_target(
         db_path: str,
@@ -393,6 +397,9 @@ def query_guidance_standalone(
         pass
 
     threat_concepts = [c for c in scoped_okf if c.get("type") in ("Threat Boundary", "Threat Model")]
+    if norm_fp:
+        # A file's own threat model outranks the repo-wide ones, as in core.database.
+        threat_concepts = [c for c in threat_concepts if c.get("resource") == norm_fp] or threat_concepts
     entity_concepts = [c for c in scoped_okf if c.get("type") in ("Component Entity", "Software Entity", "Hardware Entity", "Architecture Summary")]
     invariant_concepts = [c for c in scoped_okf if c.get("type") in ("Security Invariant", "Guardrail")]
     pattern_concepts = [c for c in scoped_okf if c.get("type") in ("Vulnerability Pattern", "Weakness Pattern")]
@@ -408,13 +415,20 @@ def query_guidance_standalone(
         try:
             raw_tm = ""
             for tm_sql in (
-                "SELECT run_id, content FROM campaign_artifacts WHERE artifact_type = 'threat_model' ORDER BY id DESC",
-                "SELECT run_id, content FROM campaign_artifacts WHERE filepath LIKE '%THREAT_MODEL%' ORDER BY id DESC",
+                "SELECT run_id, content, metadata_json FROM campaign_artifacts WHERE artifact_type = 'threat_model' ORDER BY id DESC",
+                "SELECT run_id, content, metadata_json FROM campaign_artifacts WHERE filepath LIKE '%THREAT_MODEL%' ORDER BY id DESC",
             ):
                 for row in cursor.execute(tm_sql).fetchall():
-                    if _same_target(row["run_id"]) and row["content"]:
-                        raw_tm = row["content"]
-                        break
+                    if not _same_target(row["run_id"]) or not row["content"]:
+                        continue
+                    try:
+                        resource = str(json.loads(row["metadata_json"] or "{}").get("resource") or "")
+                    except (ValueError, AttributeError):
+                        resource = ""
+                    if norm_fp and _is_another_file(resource, filepath, norm_fp, eff_root):
+                        continue
+                    raw_tm = row["content"]
+                    break
                 if raw_tm:
                     break
             threat_model_content = raw_tm.strip() if full else _compact_threat_model(raw_tm)

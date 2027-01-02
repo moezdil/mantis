@@ -576,6 +576,28 @@ class SecurityGuidanceScopingTest(_DbTest):
         self.assertNotIn(
             "Authentication Subsystem", self._guidance_tm("routes/search.ts"))
 
+    def test_every_query_path_keeps_the_threat_model_of_its_own_file(self):
+        from core.context import current_run_context
+        from core.database import query_security_guidance
+        from scripts.advise import query_guidance_standalone
+
+        nested = os.path.join(self.tmp, "vendor", "routes", "login.ts")
+        os.makedirs(os.path.dirname(nested))
+        with open(nested, "w", encoding="utf-8") as f:
+            f.write("x\n")
+        for run_id, resource, text in (("run-login", self.login, "LOGIN MODEL"), ("run-vendor", nested, "VENDOR MODEL")):
+            self.install_ctx(run_id=run_id)
+            self.record_artifact(
+                self.db, run_id, "threat_model", "workspace/.structured/threat_model.json",
+                text, metadata={"resource": resource, "agent_authored": True},
+            )
+        token = current_run_context.set(None)
+        self.addCleanup(current_run_context.reset, token)
+        for query in (query_security_guidance, query_guidance_standalone):
+            for path, want in ((self.login, "LOGIN MODEL"), (nested, "VENDOR MODEL")):
+                with self.subTest(query=query.__name__, path=path):
+                    self.assertEqual(query(self.db, path, target_root=self.tmp)["threat_model"], want)
+
     def test_unscanned_file_accepts_repo_wide_artifact_fallback(self):
         self.install_ctx(run_id="run-repo")
         self.record_artifact(

@@ -1432,6 +1432,16 @@ def active_target_root(explicit_target: str = "") -> str:
     return ""
 
 
+def _is_another_file(resource: str, filepath: str, norm_fp: str, eff_root: str = "") -> bool:
+    """True when `resource` is a file on disk, and not the queried one."""
+    if not resource or not os.path.isfile(resource):
+        return False
+    queried = filepath if os.path.isabs(filepath) else os.path.join(eff_root, norm_fp) if eff_root else ""
+    if queried and os.path.exists(queried):
+        return os.path.realpath(queried) != os.path.realpath(resource)
+    return not resource.replace("\\", "/").endswith("/" + norm_fp)
+
+
 def _canonical_query_filepath(
     filepath: str,
     eff_root: str = "",
@@ -5065,10 +5075,8 @@ def query_security_guidance(
                         except Exception:
                             art_meta = {}
                         res_meta = str(art_meta.get("resource") or "").replace("\\", "/")
-                        if res_meta and os.path.isfile(res_meta):
-                            canon_res = canonical_filepath(res_meta, target_file=res_meta)
-                            if canon_res != norm_fp and not res_meta.endswith("/" + norm_fp):
-                                continue  # another file's threat model
+                        if _is_another_file(res_meta, filepath, norm_fp, eff_root):
+                            continue  # another file's threat model
                     raw_tm = content
                     break
                 if raw_tm:
