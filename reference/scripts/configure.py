@@ -1956,6 +1956,18 @@ def main() -> int:
                         f"⚠️ Auto-configuration did not write {dest} "
                         "(explicit model or project configuration is still required; see status below)"
                     )
+        if args.test or args.probe_llm:
+            ok, msgs = run_preflight_checks(
+                cfg,
+                probe_llm=args.probe_llm,
+                nodes=load_workflow_dict(target_wf, load_local=True).get("nodes"),
+            )
+            if args.json:
+                print(json.dumps({"preflight_passed": ok, "messages": msgs}, indent=2))
+            else:
+                for m in msgs:
+                    print(m)
+            return 0 if ok else 1
         print_status(target_wf, as_json=args.json, config_override=cfg if args.dry_run else None, probe_llm=args.probe_llm)
         return 0
 

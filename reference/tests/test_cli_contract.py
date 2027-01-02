@@ -411,6 +411,21 @@ class WizardPromptTest(unittest.TestCase):
         listed = out.getvalue().split("Select AI Model")[1].strip().splitlines()
         self.assertIn(f"[1-{len(listed)}]", prompts[-1])
 
+    def test_auto_with_test_reports_the_preflight_result(self):
+        from scripts import configure
+
+        shipped = Path(__file__).resolve().parent.parent / "workflow.json"
+        cfg = json.loads(shipped.read_text(encoding="utf-8"))["config"]
+        for ok, rc in ((False, 1), (True, 0)):
+            with tempfile.TemporaryDirectory() as tmp:
+                wf = Path(tmp) / "workflow.json"
+                wf.write_text(shipped.read_text(encoding="utf-8"), encoding="utf-8")
+                with patch.object(configure, "ensure_configured", return_value=cfg), \
+                     patch.object(configure, "run_preflight_checks", return_value=(ok, ["msg"])), \
+                     patch("sys.argv", ["configure.py", "--workflow", str(wf), "--auto", "--test"]), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(configure.main(), rc)
+
     def test_enter_keeps_a_model_and_sandbox_the_menu_does_not_list(self):
         from scripts import configure
 
