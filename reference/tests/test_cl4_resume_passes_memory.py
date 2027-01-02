@@ -166,6 +166,15 @@ class TestResumeLedgerResolution(unittest.TestCase):
             conn.close()
         self.assertEqual(latest_run_id(self.db, self.repo_a), paused_id)
 
+    def test_latest_run_id_skips_a_newer_run_over_a_nested_repository(self) -> None:
+        nested = os.path.join(self.repo_a, "third_party", "lib")
+        os.makedirs(os.path.join(nested, ".git"))
+        for rid, root, started in (("whole", self.repo_a, "2026-06-01 12:00:00"),
+                                   ("nested", nested, "2026-06-02 12:00:00")):
+            record_run(self.db, rid, "openai/gpt-test", metadata={"target_root": root, "target": root}, started=started)
+        self.assertEqual(latest_run_id(self.db, self.repo_a), "whole")
+        self.assertEqual(latest_run_id(self.db, nested), "nested")
+
     def test_run_known_validates_existence_and_target_compatibility(self) -> None:
         from core.cost import run_known
 

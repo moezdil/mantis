@@ -1938,6 +1938,8 @@ def latest_run_id(db_path: str, target: str = "") -> str:
     """
     if not db_path or not _db_exists(db_path):
         return ""
+    from core.database import run_targets_compatible
+
     root = os.path.realpath(target).rstrip("/") if target else ""
     merged: dict[str, dict[str, Any]] = {}
     seq = 0
@@ -2034,7 +2036,9 @@ def latest_run_id(db_path: str, target: str = "") -> str:
     def _under_root(t: str) -> bool:
         try:
             rt = os.path.realpath(t).rstrip("/")
-            return rt == root or os.path.commonpath([rt, root]).rstrip("/") == root
+            return rt == root or (
+                os.path.commonpath([rt, root]).rstrip("/") == root and run_targets_compatible(root, rt)
+            )
         except (ValueError, OSError):
             return False
 
