@@ -128,12 +128,45 @@ class LearningEvidenceTest(_DbTest):
             (str(fid), "high"),
             (f"app/login.py:{fid}", "medium"),
             (f"turn {fid} read the caller", "medium"),
+            (f"findings {fid + 1} and {fid}", "high"),
+            (f"finding_ids=[{fid}]", "high"),
+            (f"PKCS#{fid}", "medium"),
+            (f"user.id={fid}", "medium"),
             (f"finding #{fid + 1}", "medium"),
         ):
             with self.subTest(evidence=evidence):
                 record_learning({"learning": evidence, "confidence": "high", "evidence": evidence})
                 saved = next(r for r in read_learnings(self.db) if r["learning"] == evidence)
                 self.assertIn(f"confidence:{confidence}", saved["tags"])
+
+
+class CitedFindingIdsTest(unittest.TestCase):
+    def test_ids_cited_in_evidence(self):
+        from tools.research_tools import _cited_finding_ids
+
+        for evidence, want in (
+            ("#1/#2", {1, 2}), ("(#7)", {7}), ("Finding-ID: 7", {7}), ("finding id 7", {7}),
+            ("prior_finding_id=7", {7}), ("finding 1, line 2", {1}),
+            ("findings 1 and 2", {1, 2}), ("findings 1, 2", {1, 2}), ("findings #1, #2, and 3", {1, 2, 3}),
+            ("finding ids 1, 2", {1, 2}), ("finding_ids=[1, 2]", {1, 2}), ("finding_ids: [#1, 2]", {1, 2}),
+            ("finding_ids=[2]", {2}),
+            ("PKCS#7", set()), ("&#39;", set()), ("#1a2b3c", set()), ("app/login.py#1", set()),
+            ("finding_1.py:20", set()), ("id3", set()), ("finding_id=-2", set()),
+            ("GET /users?id=1", set()), ("user.id=1", set()), ("WHERE id=1", set()),
+        ):
+            with self.subTest(evidence=evidence):
+                self.assertEqual(_cited_finding_ids(evidence), want)
+
+    def test_long_evidence_is_read_in_linear_time(self):
+        import time
+
+        from tools.research_tools import _cited_finding_ids
+
+        for evidence in ("finding" + " " * 50_000 + "x", "findings 1" + " " * 50_000 + "x",
+                         "finding_ids" + "=" * 50_000 + "x", "findings " + "1, " * 20_000 + "x"):
+            start = time.perf_counter()
+            _cited_finding_ids(evidence)
+            self.assertLess(time.perf_counter() - start, 2, evidence[:12])
 
 
 class ReadFindingsScopePathTest(_DbTest):

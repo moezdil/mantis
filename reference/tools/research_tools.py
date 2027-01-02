@@ -2376,10 +2376,19 @@ def record_exploit_chain(chain: ExploitChainInput) -> str:
         return f"ERROR SAVING EXPLOIT CHAIN: {e}"
 
 
-# A finding id is written "#7", "finding 7" or "finding_id=7", or is the whole text. Any
-# other number (a line in "app.py:7", "turn 7") is not one.
+# A finding id is written "#7", "finding 7" or "finding_id=7", or is the whole text; the
+# plural takes a list ("findings 1 and 2", "finding_ids: [1, 2]"). Any other number (a line
+# in "app.py:7", "turn 7", "user.id=7", "PKCS#7") is not one.
 _CITED_FINDING_RE = re.compile(
-    r"(?:#|\b(?:findings?|ids?)[\s_]*(?:ids?)?[\s:=#]*|^\s*(?=\d+\s*$))(\d+)", re.IGNORECASE)
+    r"(?<![^\W_])(?:findings(?:[\s_-]*ids?)?|finding[\s_-]*ids)[\s:=#]+(?:\[\s*#?)?"
+    r"(\d+\b(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)#?\d+\b)*)"
+    r"|(?<![^\W_])finding(?:[\s_-]*id)?[\s:=#]+(\d+)\b"
+    r"|(?<![\w&])#(\d+)\b"
+    r"|^\s*(\d+)\s*$", re.IGNORECASE)
+
+
+def _cited_finding_ids(evidence: str) -> set[int]:
+    return {int(n) for m in _CITED_FINDING_RE.finditer(evidence) for n in re.findall(r"\d+", m[m.lastindex])}
 
 
 def record_learning(learning: LearningInput) -> str:
@@ -2427,7 +2436,7 @@ def record_learning(learning: LearningInput) -> str:
         if conf == "high":
             has_confirmed_ref = False
             if ev_str and ctx.db_path and os.path.exists(ctx.db_path):
-                cited_ids = {int(m) for m in _CITED_FINDING_RE.findall(ev_str)}
+                cited_ids = _cited_finding_ids(ev_str)
                 if cited_ids:
                     rows = read_findings(ctx.db_path, run_id=ctx.run_id)
                     confirmed_ids = {
