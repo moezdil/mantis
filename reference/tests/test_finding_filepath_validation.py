@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
@@ -663,6 +664,20 @@ class VerifiedPatchLabelTest(unittest.TestCase):
                                          "line_numbers": [1], "patch_diff": "--- a\n+++ b\n"}], run_id="r")
             plan = query_remediation_standalone(db, "1")["remediation_summary"]
         self.assertNotIn("Prior Verified Patch", plan)
+
+
+class RemediationStatusTest(unittest.TestCase):
+    def test_confirmed_and_viable_findings_are_found_by_path(self):
+        from scripts.advise import query_remediation_standalone
+
+        for status in ("confirmed", "viable"):
+            with tempfile.TemporaryDirectory() as tmp:
+                db = os.path.join(tmp, "k.db")
+                init_db(db)
+                write_findings(db, "src/a.py", [{"title": "sqli", "description": "d", "filepath": "src/a.py"}],
+                               run_id="r", status=status)
+                for target in ("src/a.py", ""):
+                    self.assertNotIn("error", query_remediation_standalone(db, target), (status, target))
 
 
 class CodePathLineNumberTest(unittest.TestCase):

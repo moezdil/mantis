@@ -784,7 +784,7 @@ def query_remediation_standalone(
         norm = _canonical_query_filepath(target_str, eff_root, roots_map)
         if norm:
             finding_row = _first_matching(
-                "SELECT * FROM findings WHERE filepath = ? AND status IN ('dynamic_confirmed', 'static_confirmed', 'reported', 'reproduced', 'patch_verified') ORDER BY id DESC",
+                "SELECT * FROM findings WHERE filepath = ? AND status IN ('confirmed', 'viable', 'dynamic_confirmed', 'static_confirmed', 'reported', 'reproduced', 'patch_verified') ORDER BY id DESC",
                 (norm,),
             )
 
@@ -796,7 +796,7 @@ def query_remediation_standalone(
 
     if not finding_row and not target_str:
         finding_row = _first_matching(
-            "SELECT * FROM findings WHERE status IN ('dynamic_confirmed', 'static_confirmed', 'reported', 'reproduced') ORDER BY id DESC"
+            "SELECT * FROM findings WHERE status IN ('confirmed', 'viable', 'dynamic_confirmed', 'static_confirmed', 'reported', 'reproduced') ORDER BY id DESC"
         )
 
     conn.close()
