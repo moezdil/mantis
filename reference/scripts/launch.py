@@ -746,6 +746,9 @@ def run_launch(
     # Set here rather than inside the branch below: the pipeline call at the end of this
     # function reads it unconditionally, and a run without an objective never surveys.
     survey_astm = None
+    if inspect and not objective:
+        print("❌ Error: --inspect previews a synthesized workflow and needs --objective.", file=sys.stderr)
+        return EXIT_USAGE
     if objective:
         base_budget = BudgetConfig()
         base_wf: dict = {}

@@ -285,6 +285,16 @@ class SandboxDowngradeAndExitCodeTest(unittest.TestCase):
             rc = run_launch(target=str(self.target), max_time="not-a-duration")
         self.assertEqual(rc, 64)
 
+    def test_inspect_without_objective_does_not_run_the_scan(self):
+        from scripts import launch
+
+        with patch.object(launch, "pipeline") as pipeline, patch.object(
+            launch, "run_preflight_checks", return_value=(True, [])
+        ), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            rc = launch.run_launch(target=str(self.target), workflow_path=str(self.wf), sandbox="static-only", inspect=True)
+        pipeline.assert_not_called()
+        self.assertEqual(rc, 64)
+
     def test_refuse_silent_downgrade_exits_1_not_2(self):
         from scripts.configure import _refuse_silent_downgrade
 
