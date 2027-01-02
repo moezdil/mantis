@@ -4374,8 +4374,9 @@ def create_findings_gate(node_id: str):
                             ),
                             route=DEFAULT_ROUTE,
                         )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    print(f"[{node_id}] Prior findings unreadable ({exc}); running triage.", flush=True)
+                    return adk.Event(output=node_input, route=DEFAULT_ROUTE)
             print(f"[{node_id}] Zero findings recorded for this campaign; skipping triage stages.", flush=True)
             return adk.Event(output="No findings recorded for this campaign.", route="clean")
         return adk.Event(output=node_input, route=DEFAULT_ROUTE)

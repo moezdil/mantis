@@ -25,10 +25,12 @@ from __future__ import annotations
 
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _REF_ROOT = Path(__file__).resolve().parent.parent
 if str(_REF_ROOT) not in sys.path:
@@ -752,6 +754,11 @@ class ChangedModeSettlementFixesTest(_Base):
             record_regression_check(self.db, NEW, a_id, "fixed", reason="Confirmed parameterized query", evidence="static", node="reviewer")
             ev4 = await gate_node._func(fake_ctx, None)
             self.assertEqual(ev4.actions.route, "clean")
+
+            # A read error never skips stages.
+            with mock.patch("core.database.unsettled_prior_findings_summary", side_effect=sqlite3.OperationalError("locked")):
+                ev5 = await gate_node._func(fake_ctx, None)
+            self.assertEqual(ev5.actions.route, gl.DEFAULT_ROUTE)
         finally:
             current_run_context.reset(tok)
 
