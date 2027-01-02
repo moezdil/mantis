@@ -165,7 +165,9 @@ def load_workflow_dict(workflow_path: str, load_local: bool = True) -> dict:
             "edges": [],
         }
 
-    if load_local:
+    # The same switch as in core.graph_loader.load_workflow_from_json.
+    ignore_local = os.environ.get("MANTIS_IGNORE_LOCAL_CONFIG", "").strip().lower() in ("1", "true", "yes")
+    if load_local and not ignore_local:
         base_dir = os.path.dirname(os.path.abspath(workflow_path))
         base_name = os.path.basename(workflow_path)
         stem = base_name[:-5] if base_name.endswith(".json") else base_name

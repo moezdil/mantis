@@ -432,6 +432,18 @@ class WizardPromptTest(unittest.TestCase):
         self.assertEqual(after["sandbox"]["type"], "remote")
         self.assertEqual(after["sandbox"]["options"], {"host": "lab1"})
 
+    def test_ignore_local_config_applies_to_the_launcher(self):
+        from scripts import configure
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wf = Path(tmp) / "workflow.json"
+            wf.write_text(json.dumps({"config": {"default_model": "openai/base"}}), encoding="utf-8")
+            (Path(tmp) / "workflow.local.json").write_text(
+                json.dumps({"config": {"default_model": "openai/local"}}), encoding="utf-8")
+            for value, model in (("1", "openai/base"), ("", "openai/local")):
+                with patch.dict("os.environ", {"MANTIS_IGNORE_LOCAL_CONFIG": value}):
+                    self.assertEqual(configure.load_workflow_dict(str(wf))["config"]["default_model"], model)
+
 
 if __name__ == "__main__":
     unittest.main()
