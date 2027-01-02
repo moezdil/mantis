@@ -2885,21 +2885,19 @@ def resolve_scan_targets(
     targets: list[str] = []
     seen: set[str] = set()
     has_directory = False
+    root_files: Optional[list[str]] = None
+    # On top of the slices, so neither takes the other's place; clamped as in survey().
+    root_cap = max(1, max_slices)
     for slice_spec in astm.get("slices", []):
         for rel in slice_spec.get("root_paths", []):
             if rel in (".", ""):
                 # The files at the root. A campaign over the root would span every
                 # other one, so each file is its own, as in changed mode.
-                at_root = [key for key in map(os.path.realpath, discovered_files)
-                           if os.path.dirname(key) == str(base) and key not in seen]
-                seen.update(at_root)
-                targets.extend(at_root[:max_slices])
-                if len(at_root) > max_slices:
-                    print(
-                        f"Scanning {max_slices} of {len(at_root)} source files at the repository "
-                        f"root (max_slices); scan_mode={SCAN_MODE_FILE_BY_FILE} covers every file.",
-                        file=sys.stderr,
-                    )
+                if root_files is None:
+                    root_files = _root_source_files(discovered_files, str(base))
+                    kept = [key for key in root_files if key not in seen][:root_cap]
+                    seen.update(kept)
+                    targets.extend(kept)
                 continue
             # Slice roots are derived from repository content, so they are re-validated
             # through CP-3 and re-checked for containment rather than trusted because
@@ -2917,9 +2915,33 @@ def resolve_scan_targets(
                 seen.add(key)
                 targets.append(key)
 
+    if has_directory and root_files:
+        n_root = sum(key in seen for key in root_files)
+        if n_root < len(root_files):
+            print(
+                f"Scanning {n_root} of {len(root_files)} source files at the repository "
+                f"root (max_slices); scan_mode={SCAN_MODE_FILE_BY_FILE} covers every file.",
+                file=sys.stderr,
+            )
     if not has_directory:
         return whole
     return targets, astm, SCAN_MODE_CROSS_FUNCTIONAL
+
+
+def _root_source_files(discovered_files: list[str], base: str) -> list[str]:
+    """The source files directly in `base`, code before configuration, without docs and other noise."""
+    from core.depth import _file_security_priority
+
+    ranked: dict[str, int] = {}
+    for f in discovered_files:
+        try:
+            key = os.path.realpath(f)
+        except (OSError, ValueError):
+            continue
+        priority = _file_security_priority(os.path.basename(key))
+        if os.path.dirname(key) == base and priority is not None:
+            ranked[key] = priority
+    return sorted(ranked, key=ranked.__getitem__)
 
 
 def _campaign_finding_counts(

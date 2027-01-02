@@ -4540,6 +4540,48 @@ class TestSliceScopingWiring(unittest.TestCase):
                 self.root, {"surveyor": {"max_slices": 4}}, self.many_files + many)
         self.assertEqual(targets, [*many[:4], alpha])
 
+    def test_code_at_the_root_is_picked_before_docs_and_configuration(self):
+        from unittest.mock import patch
+
+        from main import resolve_scan_targets
+
+        alpha = str(self.resolved_root / "alpha")
+        at_root = [str(self.resolved_root / n) for n in (
+            ".editorconfig", ".gitignore", "AUTHORS", "LICENSE", "README.md", "app.yaml", "wsgi.py")]
+        astm = {"provenance": {}, "slices": [{"root_paths": ["alpha"]}, {"root_paths": ["."]}]}
+        for cap, names in ((1, ["wsgi.py"]), (3, ["wsgi.py", "app.yaml"])):
+            with self.subTest(max_slices=cap), patch("core.surveyor.survey", return_value=astm):
+                targets, _astm, _mode = resolve_scan_targets(
+                    self.root, {"surveyor": {"max_slices": cap}}, self.many_files + at_root + at_root)
+                self.assertEqual(targets, [alpha, *(str(self.resolved_root / n) for n in names)])
+
+    def test_the_root_cap_is_clamped_and_drops_no_sliced_file(self):
+        import contextlib
+        import io
+        from unittest.mock import patch
+
+        from main import resolve_scan_targets
+
+        for name in ("a.py", "b.py"):
+            (self.resolved_root / name).write_text("x = 1\n", encoding="utf-8")
+        a, b, alpha = (str(self.resolved_root / n) for n in ("a.py", "b.py", "alpha"))
+        for cap, roots, expected, note in (
+            (-1, [".", "alpha"], [a, alpha], "Scanning 1 of 2"),
+            (0, [".", "a.py"], [a], "Scanning 1 of 2"),
+            (1, [".", "b.py"], [a, b], ""),
+            (1, [".", "", "alpha"], [a, alpha], "Scanning 1 of 2"),
+            (1, ["."], [str(self.root)], ""),
+        ):
+            astm = {"provenance": {}, "slices": [{"root_paths": [r]} for r in roots]}
+            err = io.StringIO()
+            with self.subTest(max_slices=cap, roots=roots), contextlib.redirect_stderr(err), \
+                    patch("core.surveyor.survey", return_value=astm):
+                targets, _astm, _mode = resolve_scan_targets(
+                    self.root, {"surveyor": {"max_slices": cap}}, self.many_files + [a, b])
+                self.assertEqual(targets, expected)
+                self.assertEqual("source files at the repository root" in err.getvalue(), bool(note))
+                self.assertIn(note, err.getvalue())
+
     def test_empty_slice_set_falls_back_rather_than_scanning_nothing(self):
         """Scanning zero targets would report a clean run having looked at nothing."""
         from unittest.mock import patch
