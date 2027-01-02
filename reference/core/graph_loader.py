@@ -974,7 +974,35 @@ def _parse_verdict_value(raw: Any, routes: Sequence[str] = ()) -> Any:
     return None
 
 
-def create_classifier(node_id: str, routes: list[str], max_visits: int = 1):
+def _looping_routes(edges: list[EdgeSpec], node_id: str) -> set[str]:
+    """The routes of a classifier that lead back to it."""
+    successors: dict[str, set[str]] = {}
+    for e in edges:
+        successors.setdefault(e.from_node, set()).add(e.to_node)
+
+    def _leads_back(start: str) -> bool:
+        seen: set[str] = set()
+        todo = [start]
+        while todo:
+            n = todo.pop()
+            if n == node_id:
+                return True
+            if n not in seen:
+                seen.add(n)
+                todo.extend(successors.get(n, ()))
+        return False
+
+    return {
+        r
+        for e in edges
+        if e.from_node == node_id and _leads_back(e.to_node)
+        for r in ([e.on] if isinstance(e.on, str) else e.on or [])
+    }
+
+
+def create_classifier(
+    node_id: str, routes: list[str], max_visits: int = 1, loop_routes: Optional[set[str]] = None
+):
 
     async def _classify(ctx: Context, node_input: Any = None):
         state_key = f"{node_id}_visits"
@@ -1044,9 +1072,6 @@ def create_classifier(node_id: str, routes: list[str], max_visits: int = 1):
 
         state_out = {state_key: visits, "verdict": None}
 
-        if max_visits and max_visits > 1 and visits >= max_visits:
-            return adk.Event(output=node_input, state=state_out, route="exceeded")
-
         if route == "success" and "success" in routes and "repro" in node_id:
             try:
                 from core.context import current_run_context
@@ -1068,6 +1093,11 @@ def create_classifier(node_id: str, routes: list[str], max_visits: int = 1):
                         route = DEFAULT_ROUTE
             except Exception:
                 pass
+
+        # The last visit may leave the loop on its own verdict, only another round is refused.
+        if max_visits and max_visits > 1 and visits >= max_visits:
+            if loop_routes is None or (route if route in routes else DEFAULT_ROUTE) in loop_routes:
+                return adk.Event(output=node_input, state=state_out, route="exceeded")
 
         if route and route in routes:
             return adk.Event(output=node_input, state=state_out, route=route)
@@ -5437,7 +5467,10 @@ def load_workflow_from_json(
                 # interception-by-id pattern as the calibrator node.
                 nodes[node_id] = create_findings_gate(node_id)
             else:
-                nodes[node_id] = create_classifier(node_id, node_cfg.routes, max_visits=node_cfg.max_visits)
+                nodes[node_id] = create_classifier(
+                    node_id, node_cfg.routes, max_visits=node_cfg.max_visits,
+                    loop_routes=_looping_routes(spec.edges, node_id),
+                )
             allowed_routes = set(node_cfg.routes) | {DEFAULT_ROUTE}
             if node_cfg.max_visits > 1:
                 allowed_routes.add("exceeded")

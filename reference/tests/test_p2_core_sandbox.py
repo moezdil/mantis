@@ -646,6 +646,17 @@ class TestSynthesizerSarifAndDiversity(IsolatedAsyncioTestCase):
             synth.sanitize_and_validate_spec(default_in_list_raw, objective="Audit routes")
         self.assertIn("__DEFAULT__", str(ctx_dl.exception))
 
+    async def test_last_allowed_visit_keeps_a_verdict_that_leaves_the_loop(self) -> None:
+        edges = [gl.EdgeSpec(**{"from": a, "to": b, "on": on}) for a, b, on in (
+            ("maker", "decision", None), ("decision", "patcher", "success"),
+            ("decision", "maker", "retry"), ("decision", "reporter", "__DEFAULT__"))]
+        loops = gl._looping_routes(edges, "decision")
+        self.assertEqual(loops, {"retry"})
+        for visits, verdict, want in ((1, "success", "success"), (1, "retry", "exceeded"), (0, "retry", "retry")):
+            node = gl.create_classifier("decision", ["success", "retry"], max_visits=2, loop_routes=loops)
+            ev = await node._unwrapped_func(SimpleNamespace(state={"decision_visits": visits}), {"route": verdict})
+            self.assertEqual(ev.actions.route, want, (visits, verdict))
+
     async def test_classifier_consumes_session_state_verdict_single_use(self) -> None:
         c1 = gl.create_classifier("review_decision", ["confirmed"], max_visits=1)
         c2 = gl.create_classifier("downstream_decision", ["confirmed"], max_visits=1)
