@@ -663,6 +663,7 @@ def parse_unified_diff_hunks(diff_text: str) -> Dict[str, List[Dict[str, Any]]]:
     old_left = 0
     new_left = 0
     active_hunk: Optional[Dict[str, Any]] = None
+    replaced: List[int] = []  # old lines the next added lines stand for
 
     for raw in _diff_lines(diff_text):
         in_hunk = old_left > 0 or new_left > 0
@@ -672,24 +673,28 @@ def parse_unified_diff_hunks(diff_text: str) -> Dict[str, List[Dict[str, Any]]]:
             if raw.startswith("+"):
                 if active_hunk is not None:
                     active_hunk["added_new"].add(new_line)
-                    active_hunk["new_to_old"][new_line] = max(1, old_line)
+                    active_hunk["new_to_old"][new_line] = replaced[0] if replaced else max(1, old_line)
+                    del replaced[:len(replaced) > 1]
                 new_line += 1
                 new_left -= 1
             elif raw.startswith("-"):
                 if active_hunk is not None:
                     active_hunk["deleted_old"][old_line] = max(1, new_line)
+                    replaced.append(old_line)
                 old_line += 1
                 old_left -= 1
             else:
                 if active_hunk is not None:
                     active_hunk["kept_old_to_new"][old_line] = new_line
                     active_hunk["new_to_old"][new_line] = old_line
+                replaced.clear()
                 old_line += 1
                 new_line += 1
                 old_left -= 1
                 new_left -= 1
             continue
         active_hunk = None
+        replaced.clear()
         if raw.startswith("+++ "):
             path = _unescape_git_path(raw[4:], strip_prefix=True)
             current = "" if path in ("", "/dev/null") else path

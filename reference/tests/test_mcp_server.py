@@ -421,6 +421,16 @@ class TestGateVerdicts(unittest.TestCase):
             status=status,
         )
 
+    def test_replaced_last_line_is_found_with_an_index_older_than_the_edit(self):
+        lib = self.repo / "lib.py"
+        lib.write_text("def target():\n    return 1\n", encoding="utf-8")
+        (self.repo / "use.py").write_text("from lib import target\n\n\ndef go():\n    return target()\n", encoding="utf-8")
+        mcp_server.reindex(self.state)
+        lib.write_text("def target():\n    return 2\n", encoding="utf-8")
+        diff = "--- a/lib.py\n+++ b/lib.py\n@@ -1,2 +1,2 @@\n def target():\n-    return 1\n+    return 2\n"
+        out = mcp_server.check_change(self.state, diff=diff)
+        self.assertEqual([(b["function"], b["caller_files"]) for b in out["blast_radius"]], [("target", ["use.py"])])
+
     def test_pass_when_scanned_and_clean(self):
         out = mcp_server.check_change(self.state, diff=DIFF_IN_HELPER)
         self.assertEqual(out["verdict"], "PASS", out["reasons"])
